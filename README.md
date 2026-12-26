@@ -1,6 +1,58 @@
 # Oda Studio
 
-Odanı gerçek ölçüleriyle kur, eşyalarını yerleştir, yürüyüş yollarını ve güneşi denetle, 3D içinde gez. Tarayıcıda çalışır, üyelik istemez, ilk açılıştan sonra internetsiz de açılır.
+Odanı gerçek ölçüleriyle kur, eşyalarını yerleştir, yürüyüş yollarını ve güneşi denetle, sonra 3D içinde gez. Tarayıcıda çalışır, üyelik istemez, ilk açılıştan sonra internetsiz de açılır.
+
+**Dene: [oda-studio-gold.vercel.app](https://oda-studio-gold.vercel.app)**
+
+![Örnek odanın 3D görünümü: yatak, gardırop, çalışma masası ve kitaplık](docs/3d.webp)
+
+## Neler yapabilirsin
+
+### Odanı santimiyle çiz
+
+Dikdörtgen, L, T veya U biçimiyle başla. Duvarı sürükle ya da uzunluğunu yaz; duvara dayalı eşyalar onunla birlikte gider. Listede 18 hazır eşya var, listede olmayanı kendi ölçüleriyle eklersin.
+
+![Plan ekranı: solda eşya listesi, ortada ölçülü oda planı](docs/plan.webp)
+
+### Sığıyor mu, geçiliyor mu, gör
+
+Denetim çakışan eşyaları, önü kapanan kapı ve pencereyi ve ulaşılamayan eşyayı bulur. Plandaki yeşil alan yürüyebildiğin yerdir. "Düzenleri bul" aynı eşyalarla başka yerleşimler önerir; yerinde kalmasını istediğin eşyayı kilitlersin.
+
+![Düzen ekranı: yürünebilir alan yeşil, solda önerilen yerleşimler](docs/duzen.webp)
+
+### İçinde yürü
+
+Odanın içinde göz hizasından dolaş; eşyalara ve duvarlara çarparsın. Saati ve mevsimi değiştirip güneşin nereye düştüğüne bak.
+
+![Odanın içinde yürüyüş](docs/gez.webp)
+
+### Telefonda da kullan
+
+| Plan | 3D | Gez |
+| --- | --- | --- |
+| ![Telefonda plan](docs/telefon-plan.webp) | ![Telefonda 3D](docs/telefon-3d.webp) | ![Telefonda gezinti](docs/telefon-gez.webp) |
+
+### Paylaş, yazdır, sakla
+
+Odayı bağlantıyla gönder, ölçekli planı yazdır veya PDF yap, 3D görüntüyü ya da proje dosyasını indir. Açık ve koyu tema var.
+
+![Koyu temada 3D görünüm](docs/3d-koyu.webp)
+
+## Kısayollar
+
+| Tuş | İş |
+| --- | --- |
+| `1` `2` `3` | Plan, 3D, Gez |
+| Ok tuşları | Seçili eşyayı 1 cm taşı (Shift ile 10 cm) |
+| `R` | Sağa çevir (Shift ile 15°) |
+| `L` | Kilitle veya kilidi aç |
+| `Ctrl D` | Çoğalt |
+| `Delete` | Sil |
+| `Ctrl Z` | Geri al (Shift ile yinele) |
+| `F` | Odayı ekrana sığdır |
+| Alt + sürükle | Yapıştırma olmadan taşı |
+
+Mac'te Ctrl yerine ⌘ kullan.
 
 ## Çalıştırma
 
@@ -29,6 +81,8 @@ Yardımcı olmadan site tamamen durağandır: `npm run build` çıktısı olan `
 
 ## Yapı
 
+Vite, TypeScript, React, Three.js ve zustand.
+
 | Yol | İçerik |
 | --- | --- |
 | `src/core` | Geometri, oda biçimleri, kurallar, düzen araması, güneş hesabı, kayıt biçimi. Arayüzden bağımsız, testli. |
@@ -38,6 +92,7 @@ Yardımcı olmadan site tamamen durağandır: `npm run build` çıktısı olan `
 | `src/ai` | Yardımcının sohbet döngüsü ve odaya uyguladığı araçlar. |
 | `server`, `api` | Yardımcının sunucu ucu. `api/assistant.ts` Vercel girişidir. |
 | `tests` | `npm test` |
+| `docs` | Bu sayfadaki görseller. |
 
 ## Kurallar nasıl çalışır
 
