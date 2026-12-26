@@ -23,13 +23,14 @@ const TITLES: Record<Tab, string> = { room: 'Oda', items: 'Eşya', layout: 'Düz
 
 export function App() {
   const mode = useStore(s => s.mode), tab = useStore(s => s.tab), sel = useStore(s => s.selection), prefs = useStore(s => s.prefs), project = useStore(s => s.project), dialog = useStore(s => s.dialog), placing = useStore(s => s.placing), ai = useAi()
-  const phone = useMedia('(max-width: 860px)'), sysDark = useMedia('(prefers-color-scheme: dark)'), dark = prefs.theme === 'dark' || (prefs.theme === 'system' && sysDark)
-  const [used3d, setUsed3d] = useState(false), [detail, setDetail] = useState(false), [locked, setLocked] = useState(false), [printing, setPrinting] = useState(false), plan = useRef<{ fit(): void; zoom(f: number): void } | null>(null), you = useRef<SVGGElement>(null)
+  const phone = useMedia('(max-width: 860px)'), sysDark = useMedia('(prefers-color-scheme: dark)'), medium = useMedia('(min-width: 861px) and (max-width: 1240px)'), dark = prefs.theme === 'dark' || (prefs.theme === 'system' && sysDark)
+  const [used3d, setUsed3d] = useState(false), [detail, setDetail] = useState(false), [locked, setLocked] = useState(false), [printing, setPrinting] = useState(false), [held, setHeld] = useState(false), dragging = useStore(s => !!s.gesture) && held, sideRef = useRef(false), plan = useRef<{ fit(): void; zoom(f: number): void } | null>(null), you = useRef<SVGGElement>(null)
   useEffect(() => { document.documentElement.dataset.theme = dark ? 'dark' : 'light'; document.querySelector('meta[name=theme-color]')?.setAttribute('content', dark ? '#1b2430' : '#ffffff') }, [dark])
   useEffect(() => { if (mode !== 'plan') setUsed3d(true) }, [mode])
   useEffect(() => { document.title = `${project.name} - Oda Studio` }, [project.name])
   useEffect(() => { if (!sel) setDetail(false) }, [sel])
   useEffect(() => { void probe() }, [])
+  useEffect(() => { const f = () => setHeld(false); addEventListener('pointerup', f); addEventListener('pointercancel', f); return () => { removeEventListener('pointerup', f); removeEventListener('pointercancel', f) } }, [])
   useEffect(() => {
     const read = async () => { const code = location.hash.match(/^#oda=([\w-]+)$/)?.[1]; if (!code) return; const p = await decodeShare(code); history.replaceState(null, '', location.pathname + location.search); if (p) { openProject(p); toast(`“${p.name}” projelerine eklendi`) } else toast('Bağlantıdaki oda okunamadı. Bağlantının tamamını kopyaladığından emin ol.') }
     void read(); addEventListener('hashchange', read); return () => removeEventListener('hashchange', read)
@@ -40,15 +41,18 @@ export function App() {
 
   const tabs: { id: Tab; icon: ReactNode }[] = [{ id: 'room', icon: <Ruler /> }, { id: 'items', icon: <Armchair /> }, { id: 'layout', icon: <LayoutDashboard /> }, ...(ai.status === 'ready' ? [{ id: 'ai' as const, icon: <MessageSquareText /> }] : [])]
   const shown = (tab === 'ai' && ai.status !== 'ready') || (!tab && !phone) ? 'items' : tab, sheet = phone && mode !== 'walk' && (detail || !!shown), problems = auditOf(project).problems.length
-  const inset = { l: 0, r: 0, t: 0, b: phone ? (sheet ? Math.round(innerHeight * 0.46) : 8) : mode === 'plan' ? 0 : 66 }
+  // Orta genişlikte ayar paneli sahnenin üstüne açılır. Basılıyken açılıp kapanmaz ki sürüklenen şey imlecin altından kaymasın.
+  if (!held) sideRef.current = medium && !!sel && mode !== 'walk'
+  const side = sideRef.current && !!sel
+  const inset = { l: 0, r: side ? 280 : 0, t: 0, b: phone ? (sheet ? Math.round(innerHeight * 0.46) : 8) : mode === 'plan' ? 0 : 66 }
   const zoom = (f: number) => (mode === 'plan' ? plan.current?.zoom(f) : engineRef.current?.zoom(f)), fit = () => (mode === 'plan' ? plan.current?.fit() : engineRef.current?.fit())
   return <>
     <div className={`app ${mode === 'walk' ? 'walking' : ''} ${sheet ? 'sheet-open' : ''}`}>
       <TopBar print={print} phone={phone} />
       <nav className="rail" aria-label="Bölümler">{tabs.map(t => <button key={t.id} aria-pressed={shown === t.id && !detail} onClick={() => { setDetail(false); setTab(phone && shown === t.id && !detail ? null : t.id) }}>{t.icon}<span>{TITLES[t.id]}</span>{t.id === 'layout' && !!problems && <i className="count">{problems}</i>}</button>)}</nav>
       {shown && !(phone && detail) && <aside className={'panel ' + shown} aria-label={TITLES[shown]}><header><h2>{TITLES[shown]}</h2>{phone && <button className="icon" aria-label="Kapat" onClick={() => setTab(null)}><X size={18} /></button>}</header><div className="panel-body">{shown === 'room' ? <RoomPanel /> : shown === 'items' ? <ItemsPanel /> : shown === 'layout' ? <LayoutPanel /> : <Assistant />}</div></aside>}
-      <main className="stage">
-        {mode === 'plan' && <PlanEditor inset={inset} api={plan} />}
+      <main className={'stage' + (side ? ' side' : '')} onPointerDownCapture={() => setHeld(true)}>
+        {mode === 'plan' && <PlanEditor inset={inset} held={held} api={plan} />}
         {mode === 'plan' && placing && <div className="place-bar"><span role="status">{placing === 'door' ? 'Kapının' : 'Pencerenin'} geleceği duvara {phone ? 'dokun' : 'tıkla'}</span><button className="btn" onClick={cancelPlacing}>Vazgeç{!phone && <kbd>Esc</kbd>}</button></div>}
         {used3d && <Scene3D active={mode !== 'plan'} dark={dark} inset={inset} onLock={setLocked} onMove={(x, z, y) => you.current?.setAttribute('transform', `translate(${x} ${z}) rotate(${(-y * 180) / Math.PI})`)} />}
         {mode !== 'walk' && <div className="zoom"><button className="icon" aria-label="Yakınlaş" onClick={() => zoom(1.25)}><Plus size={18} /></button><button className="icon" aria-label="Uzaklaş" onClick={() => zoom(0.8)}><Minus size={18} /></button><button className="icon" aria-label="Odayı ekrana sığdır" title="Sığdır (F)" onClick={fit}><Maximize size={17} /></button>{mode === '3d' && <button className="icon" aria-label="Görünümü çevir" onClick={() => engineRef.current?.turn(45)}><RotateCw size={17} /></button>}</div>}
@@ -56,7 +60,7 @@ export function App() {
         {mode === 'walk' && <WalkHud locked={locked} project={project} you={you} />}
         {phone && mode !== 'walk' && !detail && <QuickBar onDetail={() => { setDetail(true) }} />}
       </main>
-      {(!phone || detail) && <aside className={'inspector' + (sel ? ' has' : '')} aria-label="Seçim">{sel ? <Inspector /> : <Overview />}</aside>}
+      {(!phone || detail) && <aside className={'inspector' + (sel && (side || !medium) ? ' has' : '') + (medium && dragging ? ' away' : '')} aria-label="Seçim">{sel ? <Inspector /> : <Overview />}</aside>}
     </div>
     <Toast />
     {dialog === 'projects' && <ProjectsDialog />}{dialog === 'new' && <NewDialog />}{dialog === 'help' && <HelpDialog />}

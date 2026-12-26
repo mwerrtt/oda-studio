@@ -17,39 +17,40 @@ type Act =
   | { k: 'place'; id: number }
   | { k: 'wall'; id: number; wall: number; x: number; y: number; points: Pt[]; moved: boolean }
 
-export function PlanEditor({ inset, api }: { inset: { l: number; r: number; t: number; b: number }; api: { current: { fit(): void; zoom(f: number): void } | null } }) {
+export function PlanEditor({ inset, held, api }: { inset: { l: number; r: number; t: number; b: number }; held: boolean; api: { current: { fit(): void; zoom(f: number): void } | null } }) {
   const project = useStore(s => s.project), sel = useStore(s => s.selection), guides = useStore(s => s.guides), prefs = useStore(s => s.prefs), tab = useStore(s => s.tab), gesture = useStore(s => s.gesture), placing = useStore(s => s.placing)
   const svg = useRef<SVGSVGElement>(null), act = useRef<Act | null>(null), putAt = useRef(-1e4), touches = useRef(new Map<number, Pt>()), pinch = useRef<{ d: number; cam: Cam; mid: Pt } | null>(null)
   const [size, setSize] = useState({ w: 0, h: 0 }), [cam, setCam] = useState<Cam | null>(null), [cursor, setCursor] = useState<Pt | null>(null), [ghost, setGhost] = useState<Opening | null>(null)
-  const insetRef = useRef(inset); insetRef.current = inset
+  const shift = useRef(0), insetRef = useRef(inset); insetRef.current = inset
 
   const fit = useCallback(() => {
     const { room } = useStore.getState().project, b = boxOf(room.points), i = insetRef.current, el = svg.current
     if (!el || !el.clientWidth) return
     const W = el.clientWidth, H = el.clientHeight, pad = 58, w = b.r - b.l + 2 * WALL_T, d = b.b - b.t + 2 * WALL_T
     const s = clamp(Math.min((W - i.l - i.r - RULER - pad * 2) / w, (H - i.t - i.b - RULER - pad * 2) / d), 0.12, 4)
+    shift.current = 0
     setCam({ s, x: (b.l + b.r) / 2 - (i.l - i.r + RULER) / 2 / s, z: (b.t + b.b) / 2 - (i.t - i.b + RULER) / 2 / s })
   }, [])
   useEffect(() => { const ro = new ResizeObserver(() => { const el = svg.current; if (el) setSize({ w: el.clientWidth, h: el.clientHeight }) }); ro.observe(svg.current!); return () => ro.disconnect() }, [])
   const ready = size.w > 0
-  useEffect(() => { if (ready) fit() }, [ready, project.id, fit, inset.l, inset.r, inset.b])
+  useEffect(() => { if (ready) fit() }, [ready, project.id, fit, inset.l, inset.b])
   // Oda ekrandan taşacak kadar değiştiyse görünümü topla (sürüklerken dokunma).
   useEffect(() => {
     if (gesture || !cam || !size.w) return
     const b = boxOf(project.room.points), i = insetRef.current, X = (x: number) => size.w / 2 + (x - cam.x) * cam.s, Z = (z: number) => size.h / 2 + (z - cam.z) * cam.s
     if (X(b.l) < 0 || X(b.r) > size.w || Z(b.t) < 0 || Z(b.b) > size.h - i.b) fit()
   }, [project.room, gesture])
-  const zoomAt = useCallback((f: number, px?: number, py?: number) => setCam(c => {
+  const zoomAt = useCallback((f: number, px?: number, py?: number) => { shift.current = 0; setCam(c => {
     const el = svg.current; if (!c || !el) return c
     const s = clamp(c.s * f, 0.12, 8), dx = (px ?? el.clientWidth / 2) - el.clientWidth / 2, dy = (py ?? el.clientHeight / 2) - el.clientHeight / 2
     return { s, x: c.x + dx / c.s - dx / s, z: c.z + dy / c.s - dy / s }
-  }), [])
+  }) }, [])
   useEffect(() => { api.current = { fit, zoom: f => zoomAt(f) }; return () => { api.current = null } }, [api, fit, zoomAt])
   useEffect(() => {
     const el = svg.current!, wheel = (e: WheelEvent) => {
       e.preventDefault(); const b = el.getBoundingClientRect()
       if (e.ctrlKey || e.metaKey || Math.abs(e.deltaY) >= 40 && e.deltaX === 0 && e.deltaMode === 0 && Number.isInteger(e.deltaY) || e.deltaMode === 1) zoomAt(Math.exp(-clamp(e.deltaY * (e.deltaMode === 1 ? 30 : 1), -120, 120) * (e.ctrlKey ? 0.01 : 0.0022)), e.clientX - b.left, e.clientY - b.top)
-      else setCam(c => c && { ...c, x: c.x + e.deltaX / c.s, z: c.z + e.deltaY / c.s })
+      else { shift.current = 0; setCam(c => c && { ...c, x: c.x + e.deltaX / c.s, z: c.z + e.deltaY / c.s }) }
     }
     el.addEventListener('wheel', wheel, { passive: false }); return () => el.removeEventListener('wheel', wheel)
   }, [zoomAt])
@@ -60,6 +61,17 @@ export function PlanEditor({ inset, api }: { inset: { l: number; r: number; t: n
   const item = sel?.type === 'item' ? project.items.find(i => i.id === sel.id) : undefined
   const bad = useMemo(() => new Set(audit.problems.filter(p => p.level === 'error').flatMap(p => p.items)), [audit])
   const items = useMemo(() => byLayer(project.items), [project.items])
+
+  // Ayar paneli planın üstüne açılınca seçilen şey altında kalmasın diye plan sola kayar; panel kapanınca geri gelir.
+  useEffect(() => {
+    if (held || !cam || !size.w) return
+    if (!inset.r) { const d = shift.current; shift.current = 0; if (d) setCam({ ...cam, x: cam.x - d }); return }
+    const o = sel?.type === 'opening' ? project.openings.find(q => q.id === sel.id) : undefined, w = sel?.type === 'wall' ? walls[sel.id] : undefined, q = o && openingZone({ ...o, clearance: Math.max(1, o.clearance) }, walls)
+    const b = item ? boxOf(footprint(item)) : q ? boxOf(q) : w ? boxOf([w.a, w.b]) : null
+    if (!b) return
+    const right = size.w - inset.r - 40, left = RULER + 40, need = Math.max(Math.min(sx(bounds.r) - right, sx(bounds.l) - left), Math.min(sx(b.r) - right, sx(b.l) - left))
+    if (need > 1) { shift.current += need / cam.s; setCam({ ...cam, x: cam.x + need / cam.s }) }
+  }, [held, inset.r, sel, size.w])
 
   // Kapı veya pencere eklerken önizleme imleci izler; klavyede oklar duvar değiştirir, Enter yerleştirir.
   const aim = (e: RPE) => { const o = placing && openingAt(placing, project, world(e), 'yeni', e.altKey ? 1 : 5); setGhost(o); return o }
@@ -97,7 +109,7 @@ export function PlanEditor({ inset, api }: { inset: { l: number; r: number; t: n
     if (pinch.current && touches.current.size === 2) {
       const [a, b] = [...touches.current.values()], p = pinch.current, r = svg.current!.getBoundingClientRect(), s = clamp((p.cam.s * Math.hypot(a[0] - b[0], a[1] - b[1])) / p.d, 0.12, 8)
       const m0x = p.mid[0] - r.left - size.w / 2, m0y = p.mid[1] - r.top - size.h / 2, m1x = (a[0] + b[0]) / 2 - r.left - size.w / 2, m1y = (a[1] + b[1]) / 2 - r.top - size.h / 2
-      setCam({ s, x: p.cam.x + m0x / p.cam.s - m1x / s, z: p.cam.z + m0y / p.cam.s - m1y / s }); return
+      shift.current = 0; setCam({ s, x: p.cam.x + m0x / p.cam.s - m1x / s, z: p.cam.z + m0y / p.cam.s - m1y / s }); return
     }
     const a = act.current
     if (placing && (a ? a.k === 'place' && a.id === e.pointerId : e.pointerType === 'mouse')) { aim(e); return }
@@ -109,7 +121,7 @@ export function PlanEditor({ inset, api }: { inset: { l: number; r: number; t: n
     }
     const dx = e.clientX - a.x, dy = e.clientY - a.y
     if (!a.moved) { if (Math.hypot(dx, dy) < (e.pointerType === 'touch' ? 8 : 3)) return; a.moved = true; if (a.k === 'item') { const o = project.items.find(i => i.id === a.item); if (o?.locked) { toast(`${o.name} kilitli. Taşımak için kilidi aç.`); act.current = null; return } dragItemStart(a.item) } else if (a.k !== 'pan') begin() }
-    if (a.k === 'pan') setCam({ ...a.cam, x: a.cam.x - dx / a.cam.s, z: a.cam.z - dy / a.cam.s })
+    if (a.k === 'pan') { shift.current = 0; setCam({ ...a.cam, x: a.cam.x - dx / a.cam.s, z: a.cam.z - dy / a.cam.s }) }
     else if (a.k === 'item') dragItem(a.item, a.ox + dx / c.s, a.oz + dy / c.s, e.altKey)
     else if (a.k === 'wall') { const w = wallsOf({ points: a.points })[a.wall], raw = (dx * w.n[0] + dy * w.n[1]) / c.s, st = e.altKey ? 1 : 5; liveWall(a.wall, moveWall(a.points, a.wall, Math.round(raw / st) * st)) }
     else {
