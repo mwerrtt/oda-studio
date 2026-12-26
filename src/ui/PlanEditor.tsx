@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as RPE } from 'react'
 import { boxOf, clamp, wallsOf } from '../core/geometry'
 import { wallGaps } from '../core/measure'
-import { moveWall } from '../core/room'
-import { footprint, openingZone, placementError } from '../core/rules'
-import type { Item, Pt } from '../core/types'
-import { auditOf, begin, dragItem, dragItemEnd, dragItemStart, end, liveOpening, liveWall, patchItem, rotateItem, select, toast, useStore } from '../state/store'
+import { moveWall, openingAt } from '../core/room'
+import { blockersOf, footprint, openingZone, placementError } from '../core/rules'
+import type { Item, Opening, Pt } from '../core/types'
+import { auditOf, begin, cancelPlacing, dragItem, dragItemEnd, dragItemStart, end, liveOpening, liveWall, patchItem, placeOpening, rotateItem, select, toast, useStore } from '../state/store'
 import { byLayer, FloorArt, ItemArt, OpeningArt, path, WALL_T, WallArt, outerPoints } from './PlanArt'
 
 const RULER = 26
@@ -14,12 +14,13 @@ type Act =
   | { k: 'item'; id: number; item: string; x: number; y: number; ox: number; oz: number; moved: boolean }
   | { k: 'rotate'; id: number; item: string }
   | { k: 'opening'; id: number; opening: string; grab: number; moved: boolean; x: number; y: number }
+  | { k: 'place'; id: number }
   | { k: 'wall'; id: number; wall: number; x: number; y: number; points: Pt[]; moved: boolean }
 
 export function PlanEditor({ inset, api }: { inset: { l: number; r: number; t: number; b: number }; api: { current: { fit(): void; zoom(f: number): void } | null } }) {
-  const project = useStore(s => s.project), sel = useStore(s => s.selection), guides = useStore(s => s.guides), prefs = useStore(s => s.prefs), tab = useStore(s => s.tab), gesture = useStore(s => s.gesture)
-  const svg = useRef<SVGSVGElement>(null), act = useRef<Act | null>(null), touches = useRef(new Map<number, Pt>()), pinch = useRef<{ d: number; cam: Cam; mid: Pt } | null>(null)
-  const [size, setSize] = useState({ w: 0, h: 0 }), [cam, setCam] = useState<Cam | null>(null), [cursor, setCursor] = useState<Pt | null>(null)
+  const project = useStore(s => s.project), sel = useStore(s => s.selection), guides = useStore(s => s.guides), prefs = useStore(s => s.prefs), tab = useStore(s => s.tab), gesture = useStore(s => s.gesture), placing = useStore(s => s.placing)
+  const svg = useRef<SVGSVGElement>(null), act = useRef<Act | null>(null), putAt = useRef(-1e4), touches = useRef(new Map<number, Pt>()), pinch = useRef<{ d: number; cam: Cam; mid: Pt } | null>(null)
+  const [size, setSize] = useState({ w: 0, h: 0 }), [cam, setCam] = useState<Cam | null>(null), [cursor, setCursor] = useState<Pt | null>(null), [ghost, setGhost] = useState<Opening | null>(null)
   const insetRef = useRef(inset); insetRef.current = inset
 
   const fit = useCallback(() => {
@@ -60,13 +61,35 @@ export function PlanEditor({ inset, api }: { inset: { l: number; r: number; t: n
   const bad = useMemo(() => new Set(audit.problems.filter(p => p.level === 'error').flatMap(p => p.items)), [audit])
   const items = useMemo(() => byLayer(project.items), [project.items])
 
+  // Kapı veya pencere eklerken önizleme imleci izler; klavyede oklar duvar değiştirir, Enter yerleştirir.
+  const aim = (e: RPE) => { const o = placing && openingAt(placing, project, world(e), 'yeni', e.altKey ? 1 : 5); setGhost(o); return o }
+  // Dokunuştan sonra tarayıcı odağı alttaki eşyaya verir; o odak yeni kapının seçimini bozmasın.
+  const put = (o: Opening | null) => { putAt.current = performance.now(); setGhost(null); if (o) placeOpening(o); else { cancelPlacing(); toast('Duvarlarda boş yer kalmadı. Önce bir kapı veya pencereyi sil.') } }
+  useEffect(() => { setGhost(null); if (act.current?.k === 'place') act.current = null }, [placing, project.room, project.openings])
+  useEffect(() => {
+    if (!placing) return
+    const on = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement, turn = ({ ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 } as Record<string, number>)[e.key]
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.closest('.place-bar') && e.key === 'Enter') return
+      if (e.key === 'Escape') cancelPlacing()
+      else if (e.key === 'Enter' && ghost) put(ghost)
+      else if (turn) {
+        const n = walls.length
+        for (let k = 1, i = ghost ? ghost.wall : turn > 0 ? -1 : 0; k <= n; k++) { i = (i + turn + n) % n; const w = walls[i], o = openingAt(placing, project, [(w.a[0] + w.b[0]) / 2, (w.a[1] + w.b[1]) / 2], 'yeni'); if (o?.wall === i) { setGhost(o); break } }
+      } else return
+      e.preventDefault(); e.stopPropagation()
+    }
+    addEventListener('keydown', on, true); return () => removeEventListener('keydown', on, true)
+  })
+
   const start = (e: RPE, a: Act) => { act.current = a; svg.current!.setPointerCapture(e.pointerId) }
   const downBg = (e: RPE) => { if (e.button > 1) return; start(e, { k: 'pan', id: e.pointerId, x: e.clientX, y: e.clientY, cam: c, moved: false }) }
   const downItem = (e: RPE, o: Item) => { if (e.button) return; e.stopPropagation(); select({ type: 'item', id: o.id }); start(e, { k: 'item', id: e.pointerId, item: o.id, x: e.clientX, y: e.clientY, ox: o.x, oz: o.z, moved: false }) }
   const capture = (e: RPE) => {
+    if (placing && !e.button && !touches.current.size) { e.stopPropagation(); start(e, { k: 'place', id: e.pointerId }); aim(e) }
     if (e.pointerType !== 'touch') return
     touches.current.set(e.pointerId, [e.clientX, e.clientY])
-    if (touches.current.size === 2) { const [a, b] = [...touches.current.values()]; if (act.current?.k !== 'pan') end(true); act.current = null; pinch.current = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), cam: c, mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }; e.stopPropagation() }
+    if (touches.current.size === 2) { const [a, b] = [...touches.current.values()]; if (act.current?.k !== 'pan') end(true); act.current = null; setGhost(null); pinch.current = { d: Math.hypot(a[0] - b[0], a[1] - b[1]), cam: c, mid: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2] }; e.stopPropagation() }
   }
   const move = (e: RPE) => {
     if (e.pointerType === 'mouse') setCursor(world(e))
@@ -77,7 +100,8 @@ export function PlanEditor({ inset, api }: { inset: { l: number; r: number; t: n
       setCam({ s, x: p.cam.x + m0x / p.cam.s - m1x / s, z: p.cam.z + m0y / p.cam.s - m1y / s }); return
     }
     const a = act.current
-    if (!a || a.id !== e.pointerId) return
+    if (placing && (a ? a.k === 'place' && a.id === e.pointerId : e.pointerType === 'mouse')) { aim(e); return }
+    if (!a || a.id !== e.pointerId || a.k === 'place') return
     if (a.k === 'rotate') {
       const o = useStore.getState().project.items.find(i => i.id === a.item); if (!o) return
       const [x, z] = world(e), deg = (Math.atan2(-(x - o.x), z - o.z) * 180) / Math.PI, step = e.shiftKey ? 1 : 15
@@ -99,7 +123,7 @@ export function PlanEditor({ inset, api }: { inset: { l: number; r: number; t: n
     touches.current.delete(e.pointerId); if (touches.current.size < 2) pinch.current = null
     const a = act.current; if (!a || a.id !== e.pointerId) return
     act.current = null
-    if (a.k === 'pan') { if (!a.moved) select(null) } else if (a.k === 'item') { if (a.moved) dragItemEnd(a.item) } else end()
+    if (a.k === 'place') { if (e.type === 'pointercancel') setGhost(null); else put(aim(e)) } else if (a.k === 'pan') { if (!a.moved) select(null) } else if (a.k === 'item') { if (a.moved) dragItemEnd(a.item) } else end()
   }
 
   const step = c.s * 10 >= 5 ? 10 : c.s * 50 >= 6 ? 50 : 100, big = c.s * 50 >= 34 ? 50 : c.s * 100 >= 34 ? 100 : 500
@@ -118,8 +142,15 @@ export function PlanEditor({ inset, api }: { inset: { l: number; r: number; t: n
     if (gaps.top) dims.push({ x1: item.x, z1: box.t - gaps.top, x2: item.x, z2: box.t, v: gaps.top })
     if (gaps.bottom) dims.push({ x1: item.x, z1: box.b, x2: item.x, z2: box.b + gaps.bottom, v: gaps.bottom })
   }
-  return <svg ref={svg} className="plan" role="application" aria-label="Oda planı. Eşyaları Tab ile gez, ok tuşlarıyla taşı."
-    onPointerDownCapture={capture} onPointerDown={downBg} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={() => setCursor(null)}>
+  // Kapı ve pencerede duvarın iki ucuna uzaklık.
+  const op = ghost ?? (sel?.type === 'opening' ? project.openings.find(o => o.id === sel.id) : undefined), opWall = op && walls[op.wall], blocked = ghost ? blockersOf(project, ghost) : []
+  if (op && opWall) for (const [s, e] of [[0, op.offset], [op.offset + op.width, opWall.length]]) {
+    const at = (u: number): Pt => [opWall.a[0] + opWall.t[0] * u + opWall.n[0] * 14 / c.s, opWall.a[1] + opWall.t[1] * u + opWall.n[1] * 14 / c.s], p = at(s), q = at(e)
+    if (e - s > 0.5) dims.push({ x1: Math.min(p[0], q[0]), z1: Math.min(p[1], q[1]), x2: Math.max(p[0], q[0]), z2: Math.max(p[1], q[1]), v: e - s })
+  }
+  const ghostZone = ghost && openingZone(ghost, walls)
+  return <svg ref={svg} className={'plan' + (placing ? ' placing' : '')} role="application" aria-label="Oda planı. Eşyaları Tab ile gez, ok tuşlarıyla taşı."
+    onPointerDownCapture={capture} onPointerDown={downBg} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onPointerLeave={() => { setCursor(null); if (!act.current) setGhost(null) }}>
     {cam && <>
       <g transform={`translate(${size.w / 2} ${size.h / 2}) scale(${c.s}) translate(${-c.x} ${-c.z})`}>
         <FloorArt project={project} />
@@ -130,17 +161,18 @@ export function PlanEditor({ inset, api }: { inset: { l: number; r: number; t: n
         {walkPath && <path className="walkable" d={walkPath} />}
         {project.openings.map(o => { const q = openingZone(o, walls); return q && (sel?.id === o.id || dragging || showWalk) ? <path key={o.id} className="keepclear" d={path(q)} /> : null })}
         {showWalk && audit.zones.map((z, i) => <path key={i} className="usezone" d={path(z.quad)} />)}
-        {items.map(o => <g key={o.id} className={'plan-item' + (o.locked ? ' locked' : '')} tabIndex={0} role="button" aria-pressed={item?.id === o.id} aria-label={`${o.name}, ${o.w} × ${o.d} cm${bad.has(o.id) ? ', sorunlu' : ''}`} onPointerDown={e => downItem(e, o)} onFocus={() => { if (!act.current) select({ type: 'item', id: o.id }) }}>
+        {items.map(o => <g key={o.id} className={'plan-item' + (o.locked ? ' locked' : '')} tabIndex={0} role="button" aria-pressed={item?.id === o.id} aria-label={`${o.name}, ${o.w} × ${o.d} cm${bad.has(o.id) ? ', sorunlu' : ''}`} onPointerDown={e => downItem(e, o)} onFocus={() => { if (!act.current && performance.now() - putAt.current > 700) select({ type: 'item', id: o.id }) }}>
           <ItemArt o={o} stroke={bad.has(o.id) ? '#c8281e' : '#1b2430'} width={bad.has(o.id) ? 2.5 : 1.25} />
         </g>)}
         <WallArt project={project} ink="var(--wall-ink)" />
         {walls.map(w => <path key={w.index} className={'plan-wall' + (sel?.type === 'wall' && sel.id === w.index ? ' on' : '')} d={`M${w.a[0] - w.n[0] * WALL_T / 2} ${w.a[1] - w.n[1] * WALL_T / 2}L${w.b[0] - w.n[0] * WALL_T / 2} ${w.b[1] - w.n[1] * WALL_T / 2}`} strokeWidth={Math.max(WALL_T, 16 / c.s)} style={{ cursor: Math.abs(w.n[0]) > 0.5 ? 'ew-resize' : 'ns-resize' }}
           onPointerDown={e => { if (e.button) return; e.stopPropagation(); select({ type: 'wall', id: w.index }); start(e, { k: 'wall', id: e.pointerId, wall: w.index, x: e.clientX, y: e.clientY, points: project.room.points, moved: false }) }} />)}
-        {project.openings.map(o => <g key={o.id} className="plan-opening" tabIndex={0} role="button" aria-label={`${o.type === 'door' ? 'Kapı' : 'Pencere'}, ${o.width} cm`} onFocus={() => { if (!act.current) select({ type: 'opening', id: o.id }) }}
+        {project.openings.map(o => <g key={o.id} className="plan-opening" tabIndex={0} role="button" aria-label={`${o.type === 'door' ? 'Kapı' : 'Pencere'}, ${o.width} cm`} onFocus={() => { if (!act.current && performance.now() - putAt.current > 700) select({ type: 'opening', id: o.id }) }}
           onPointerDown={e => { if (e.button) return; e.stopPropagation(); select({ type: 'opening', id: o.id }); const w = walls[o.wall], [x, z] = world(e); start(e, { k: 'opening', id: e.pointerId, opening: o.id, x: e.clientX, y: e.clientY, grab: (x - w.a[0]) * w.t[0] + (z - w.a[1]) * w.t[1] - o.offset, moved: false }) }}>
           <OpeningArt o={o} project={project} ink="#1b2430" paper="#ffffff" active={sel?.id === o.id} />
           <rect className="hit" transform={`matrix(${walls[o.wall].t[0]} ${walls[o.wall].t[1]} ${walls[o.wall].n[0]} ${walls[o.wall].n[1]} ${walls[o.wall].a[0]} ${walls[o.wall].a[1]})`} x={o.offset} y={-Math.max(WALL_T, 20 / c.s)} width={o.width} height={Math.max(WALL_T, 20 / c.s) + 4} />
         </g>)}
+        {ghost && <g className="ghost">{ghostZone && <path className={'keepclear' + (blocked.length ? ' bad' : '')} d={path(ghostZone)} />}<OpeningArt o={ghost} project={project} ink="#1b2430" paper="#ffffff" active /></g>}
       </g>
       {/* Ekran koordinatında çizilenler: yazılar ve tutamaçlar yakınlaştırmadan etkilenmez. */}
       {prefs.labels && items.map(o => { const b = boxOf(footprint(o)), w = (b.r - b.l) * c.s, h = (b.b - b.t) * c.s, on = item?.id === o.id; return on || (o.kind !== 'rug' && h > 20 && fitText(o.name, w - 8) === o.name) ? <text key={o.id} className={'plan-label' + (on ? ' on' : '')} x={sx(o.x)} y={sz(o.z) + 4}>{on ? fitText(o.name, 200) : o.name}</text> : null })}
@@ -148,12 +180,12 @@ export function PlanEditor({ inset, api }: { inset: { l: number; r: number; t: n
       {guides.map((g, i) => g.axis === 'x' ? <line key={i} className="guide" x1={sx(g.at)} x2={sx(g.at)} y1={sz(g.from) - 14} y2={sz(g.to) + 14} /> : <line key={i} className="guide" y1={sz(g.at)} y2={sz(g.at)} x1={sx(g.from) - 14} x2={sx(g.to) + 14} />)}
       {item && <>
         <path className={'sel' + (placementError(project, item) ? ' bad' : '')} d={path(footprint(item).map(p => [sx(p[0]), sz(p[1])] as Pt))} />
-        {dims.map((d, i) => { const vert = d.x1 === d.x2, len = vert ? d.z2 - d.z1 : d.x2 - d.x1; return len * c.s > 16 ? <g key={i} className="gap"><line x1={sx(d.x1)} y1={sz(d.z1)} x2={sx(d.x2)} y2={sz(d.z2)} />{len * c.s > 34 && <text x={sx((d.x1 + d.x2) / 2)} y={sz((d.z1 + d.z2) / 2) + 4}>{Math.round(d.v)}</text>}</g> : null })}
         {rot && !(dragging && act.current?.k === 'item') && <g className="rot" onPointerDown={e => { e.stopPropagation(); begin(); start(e, { k: 'rotate', id: e.pointerId, item: item.id }) }} onDoubleClick={() => rotateItem(item.id, 90)}>
           <line x1={sx(item.x - Math.sin((item.r * Math.PI) / 180) * item.d / 2)} y1={sz(item.z + Math.cos((item.r * Math.PI) / 180) * item.d / 2)} x2={sx(rot[0])} y2={sz(rot[1])} />
           <circle className="hit" cx={sx(rot[0])} cy={sz(rot[1])} r={18} /><circle cx={sx(rot[0])} cy={sz(rot[1])} r={7} /><title>Döndürmek için sürükle</title>
         </g>}
       </>}
+      {dims.map((d, i) => { const vert = d.x1 === d.x2, len = vert ? d.z2 - d.z1 : d.x2 - d.x1; return len * c.s > 16 ? <g key={i} className="gap"><line x1={sx(d.x1)} y1={sz(d.z1)} x2={sx(d.x2)} y2={sz(d.z2)} />{len * c.s > 34 && <text x={sx((d.x1 + d.x2) / 2)} y={sz((d.z1 + d.z2) / 2) + 4}>{Math.round(d.v)}</text>}</g> : null })}
       <Ruler axis="x" len={size.w} at={v => sx(v)} origin={bounds.l} from={c.x - size.w / 2 / c.s} to={c.x + size.w / 2 / c.s} step={step} big={big} mark={box && [box.l, box.r]} cursor={cursor?.[0]} />
       <Ruler axis="z" len={size.h} at={v => sz(v)} origin={bounds.t} from={c.z - size.h / 2 / c.s} to={c.z + size.h / 2 / c.s} step={step} big={big} mark={box && [box.t, box.b]} cursor={cursor?.[1]} />
       <g className="ruler-corner"><rect width={RULER} height={RULER} /><text x={RULER / 2} y={RULER / 2 + 4}>cm</text></g>

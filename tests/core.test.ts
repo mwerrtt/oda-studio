@@ -3,8 +3,8 @@ import { CATALOG } from '../src/core/catalog'
 import { boxOf, convexOverlap, polyArea, polyContains, rectQuad, wallsOf } from '../src/core/geometry'
 import { fitsDoor, snapItem, wallGaps } from '../src/core/measure'
 import { decodeShare, emptyProject, encodeShare, makeItem, parseProject, sampleProject } from '../src/core/project'
-import { lRoom, moveWall, newOpening, rectRoom, roomError, setWallLength, shapeRoom } from '../src/core/room'
-import { audit, footprint, pairSeats, placementError, seatsOf } from '../src/core/rules'
+import { lRoom, moveWall, newOpening, openingAt, rectRoom, roomError, setWallLength, shapeRoom } from '../src/core/room'
+import { audit, blockersOf, footprint, pairSeats, placementError, seatsOf } from '../src/core/rules'
 import { findSpot, searchLayouts } from '../src/core/search'
 import { sunAt, sunDirection } from '../src/core/sun'
 
@@ -38,6 +38,31 @@ describe('geometri', () => {
     const l = lRoom(290, 380, 105, 105, 'tl')
     for (let i = 0; i < 6; i++) { const n = setWallLength(l, i, wallsOf({ points: l })[i].length + 20); expect(wallsOf({ points: n })[i].length).toBeCloseTo(wallsOf({ points: l })[i].length + 20); expect(roomError(n)).toBe('') }
     expect(roomError(moveWall(l, 4, 400))).not.toBe('')
+  })
+})
+
+describe('kapı ve pencere yerleştirme', () => {
+  const room = () => emptyProject(rectRoom(400, 300))
+  it('gösterilen noktaya en yakın duvara oturur', () => {
+    const p = room()
+    expect(openingAt('door', p, [200, 10], 'x')).toMatchObject({ wall: 0, offset: 155, width: 90 })
+    expect(openingAt('door', p, [390, 150], 'x')).toMatchObject({ wall: 1, offset: 105 })
+    expect(openingAt('window', p, [100, 295], 'x')).toMatchObject({ wall: 2, offset: 240, width: 120 })
+    // Duvarın dışına ve köşenin ötesine bakmak da en yakın uca oturtur.
+    expect(openingAt('door', p, [-30, -5], 'x')!.offset).toBeGreaterThanOrEqual(0)
+    expect(openingAt('door', p, [390, -20], 'x')).toMatchObject({ wall: 0, offset: 310 })
+  })
+  it('var olan kapının üstüne binmez, yer yoksa null döner', () => {
+    const p = room(); p.openings = [{ ...openingAt('door', p, [200, 0], 'a')! }]
+    const o = openingAt('window', p, [180, 0], 'b')!
+    expect(o.wall).toBe(0); expect(o.offset + o.width <= 155 || o.offset >= 245).toBe(true)
+    p.openings = wallsOf(p.room).map(w => ({ ...p.openings[0], id: 'k' + w.index, wall: w.index, offset: 0, width: w.length }))
+    expect(openingAt('door', p, [200, 0], 'c')).toBeNull()
+  })
+  it('önünü kapatan eşyayı bulur', () => {
+    const p = room(), o = openingAt('door', p, [200, 0], 'x')!
+    p.items = [makeItem('closet', { x: 200, z: 40 }), makeItem('rug', { x: 200, z: 100 })]
+    expect(blockersOf(p, o).map(i => i.kind)).toEqual(['closet'])
   })
 })
 

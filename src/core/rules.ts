@@ -18,6 +18,12 @@ export function openingZone(o: Opening, walls: Wall[]): Quad | null {
 /** Pencere denizliğinden alçak eşya pencerenin önünde durabilir. */
 export const blocksOpening = (it: Item, o: Opening) => !isFlat(it) && (o.type === 'door' || it.h > o.bottom)
 
+/** Bu kapı veya pencerenin önünü kapatan eşyalar. */
+export function blockersOf(p: Project, o: Opening): Item[] {
+  const z = openingZone(o, wallsOf(p.room))
+  return z ? p.items.filter(it => blocksOpening(it, o) && convexOverlap(footprint(it), z)) : []
+}
+
 /** Eşyanın bir kenarının önündeki kullanım alanı. */
 export function sideZone(o: Item, side: Side, depth: number, span: number): Quad {
   const hw = o.w / 2, hd = o.d / 2

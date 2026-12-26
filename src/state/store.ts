@@ -3,8 +3,8 @@ import { CATALOG, MAX_ITEMS } from '../core/catalog'
 import { boxOf, norm360 } from '../core/geometry'
 import { snapItem, type Guide } from '../core/measure'
 import { makeItem, newId, sampleProject } from '../core/project'
-import { fitOpening, newOpening, roomError, setWallLength } from '../core/room'
-import { audit, footprint, placementError, type Audit } from '../core/rules'
+import { fitOpening, roomError, setWallLength } from '../core/room'
+import { audit, blockersOf, footprint, placementError, type Audit } from '../core/rules'
 import { findSpot, type Layout } from '../core/search'
 import type { Season } from '../core/sun'
 import type { Item, ItemKind, Opening, Project, Pt } from '../core/types'
@@ -26,6 +26,8 @@ interface State {
   library: Meta[]
   guides: Guide[]
   gesture: Project | null
+  /** Yeri seçilmeyi bekleyen kapı veya pencere. */
+  placing: Opening['type'] | null
   toast: { id: number; text: string; undo?: boolean } | null
   saved: boolean
   dialog: 'projects' | 'new' | 'help' | null
@@ -47,7 +49,7 @@ const last = lastProject(), wide = innerWidth > 860
 
 export const useStore = create<State>(() => ({
   project: last ?? sampleProject(), past: [], future: [], selection: null, mode: 'plan', tab: wide ? (last ? 'items' : 'room') : null,
-  prefs: readPrefs(), library: listProjects(), guides: [], gesture: null, toast: null, saved: true, dialog: last ? null : 'new', firstRun: !last,
+  prefs: readPrefs(), library: listProjects(), guides: [], gesture: null, placing: null, toast: null, saved: true, dialog: last ? null : 'new', firstRun: !last,
 }))
 const get = useStore.getState, set = useStore.setState
 
@@ -75,7 +77,7 @@ export function redo() { const { past, project, future, gesture } = get(); if (!
 function keepSelection(p: Project) { const s = get().selection; if (!s) return {}; const ok = s.type === 'item' ? p.items.some(i => i.id === s.id) : s.type === 'opening' ? p.openings.some(o => o.id === s.id) : (s.id as number) < p.room.points.length; return ok ? {} : { selection: null } }
 export const select = (selection: Selection) => set({ selection })
 export const setPrefs = (p: Partial<Prefs>) => set({ prefs: { ...get().prefs, ...p } })
-export const setMode = (mode: Mode) => set({ mode, guides: [] })
+export const setMode = (mode: Mode) => set({ mode, guides: [], placing: null })
 export const setTab = (tab: Tab | null) => set({ tab })
 export const openDialog = (dialog: State['dialog']) => set({ dialog })
 
@@ -139,7 +141,15 @@ export function dragItemEnd(id: string) {
 }
 
 /* ---------- kapı, pencere, duvar ---------- */
-export function addOpening(type: Opening['type']) { const o = newOpening(type, get().project, newId('a')); edit(p => ({ ...p, openings: [...p.openings, o] })); select({ type: 'opening', id: o.id }); toast(type === 'door' ? 'Kapı eklendi. Plandaki yerine sürükle.' : 'Pencere eklendi. Plandaki yerine sürükle.', true) }
+/** Yeri kullanıcı seçer: planda duvarı gösterene kadar hiçbir şey eklenmez. */
+export function startPlacing(type: Opening['type']) { if (get().placing === type) { cancelPlacing(); return } set({ placing: type, mode: 'plan', selection: null, guides: [], ...(innerWidth > 860 ? {} : { tab: null }) }) }
+export const cancelPlacing = () => set({ placing: null })
+export function placeOpening(o: Opening) {
+  const p = get().project, name = o.type === 'door' ? 'Kapı' : 'Pencere', front = blockersOf(p, o)
+  edit(q => ({ ...q, openings: [...q.openings, { ...o, id: newId('a') }] }))
+  set({ placing: null, selection: { type: 'opening', id: get().project.openings.at(-1)!.id } })
+  toast(front.length ? `${name} eklendi ama önünde ${front[0].name} duruyor.` : `${name} eklendi`, true)
+}
 const withOpening = (p: Project, id: string, patch: Partial<Opening>): Project => ({ ...p, openings: p.openings.map(o => (o.id === id ? fitOpening({ ...o, ...patch }, p.room) : o)) })
 export const patchOpening = (id: string, patch: Partial<Opening>) => edit(p => withOpening(p, id, patch))
 export const liveOpening = (id: string, patch: Partial<Opening>) => live(withOpening(get().project, id, patch))
@@ -171,7 +181,7 @@ export function resizeWall(index: number, length: number): string {
 export function applyLayout(l: Layout) { edit(p => ({ ...p, items: p.items.map(o => (l.places[o.id] && !o.locked ? { ...o, ...l.places[o.id] } : o)) })) }
 
 /* ---------- projeler ---------- */
-export function openProject(p: Project, dialog: State['dialog'] = null) { flush(); set({ project: p, past: [], future: [], selection: null, gesture: null, guides: [], dialog, firstRun: false }); saveProject(p); set({ library: listProjects(), saved: true }) }
+export function openProject(p: Project, dialog: State['dialog'] = null) { flush(); set({ project: p, past: [], future: [], selection: null, gesture: null, placing: null, guides: [], dialog, firstRun: false }); saveProject(p); set({ library: listProjects(), saved: true }) }
 export function openStored(id: string) { const p = loadProject(id); if (p) openProject(p); else toast('Bu proje okunamadı.') }
 export function deleteStored(id: string) {
   removeProject(id)

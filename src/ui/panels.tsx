@@ -7,7 +7,7 @@ import type { Layout } from '../core/search'
 import { compassTo } from '../core/sun'
 import type { FloorKind, ItemKind, Project } from '../core/types'
 import { runSearch } from '../state/search'
-import { addItem, addOpening, applyLayout, auditOf, edit, select, setPoints, toast, useStore } from '../state/store'
+import { addItem, applyLayout, auditOf, edit, select, setPoints, startPlacing, toast, useStore } from '../state/store'
 import { Colors, Num, Segment } from './kit'
 import { PlanThumb } from './PlanArt'
 
@@ -28,7 +28,7 @@ export function ShapePicker({ form, onChange }: { form: ShapeForm; onChange: (f:
   </div>
 }
 export function RoomPanel() {
-  const p = useStore(s => s.project), sel = useStore(s => s.selection), b = boxOf(p.room.points), walls = wallsOf(p.room)
+  const p = useStore(s => s.project), placing = useStore(s => s.placing), sel = useStore(s => s.selection), b = boxOf(p.room.points), walls = wallsOf(p.room)
   const [form, setForm] = useState<ShapeForm | null>(null), [err, setErr] = useState('')
   const open = () => { const w = b.r - b.l, d = b.b - b.t; setForm({ kind: p.room.points.length === 4 ? 'rect' : 'l', corner: 'tl', w, d, nw: Math.round(w * 0.35), nd: Math.round(d * 0.3) }); setErr('') }
   return <>
@@ -41,7 +41,7 @@ export function RoomPanel() {
       <Num label="Tavan yüksekliği" value={p.room.height} min={180} max={600} step={5} onChange={height => edit(q => ({ ...q, room: { ...q.room, height } }))} />
     </section>
     <section><h3>Kapı ve pencere</h3>
-      <div className="row"><button className="btn" onClick={() => addOpening('door')}><DoorOpen size={16} />Kapı ekle</button><button className="btn" onClick={() => addOpening('window')}><AppWindow size={16} />Pencere ekle</button></div>
+      <div className="row"><button className="btn" aria-pressed={placing === 'door'} onClick={() => startPlacing('door')}><DoorOpen size={16} />Kapı ekle</button><button className="btn" aria-pressed={placing === 'window'} onClick={() => startPlacing('window')}><AppWindow size={16} />Pencere ekle</button></div>
       {p.openings.length ? <ul className="list">{p.openings.map(o => <li key={o.id}><button aria-pressed={sel?.id === o.id} onClick={() => select({ type: 'opening', id: o.id })}>{o.type === 'door' ? <DoorOpen size={16} /> : <AppWindow size={16} />}<span>{o.type === 'door' ? 'Kapı' : 'Pencere'}</span><small>{o.width} × {o.height} cm, {Math.round(walls[o.wall]?.length ?? 0)} cm duvarda</small></button></li>)}</ul>
         : <p className="note">Kapıyı ekle ki yürüyüş yolu oradan hesaplansın. Güneş de yalnızca pencereden girer.</p>}
     </section>
